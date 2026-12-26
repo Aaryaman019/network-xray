@@ -1,0 +1,91 @@
+round,test,mode,speed,events_lost
+0,large transfer,off,1792095888.0,0
+0,large transfer,totals,1035406473.0,0
+0,large transfer,events,246693436.0,0
+0,tiny messages (worst case),off,49985.0,0
+0,tiny messages (worst case),totals,20315.0,0
+0,tiny messages (worst case),events,6453.0,0
+1,large transfer,totals,1023027192.0,0
+1,large transfer,events,150356183.0,0
+1,large transfer,off,1352935402.0,0
+1,tiny messages (worst case),totals,19170.0,0
+1,tiny messages (worst case),events,3463.0,0
+1,tiny messages (worst case),off,24144.0,0
+2,large transfer,events,314583455.0,0
+2,large transfer,off,1428861416.0,0
+2,large transfer,totals,1079972280.0,0
+2,tiny messages (worst case),events,5213.0,0
+2,tiny messages (worst case),off,27599.0,0
+2,tiny messages (worst case),totals,20702.0,0
+3,large transfer,off,1293704803.0,0
+3,large transfer,totals,1455822570.0,0
+3,large transfer,events,452534206.0,0
+3,tiny messages (worst case),off,21184.0,0
+3,tiny messages (worst case),totals,19471.0,0
+3,tiny messages (worst case),events,6643.0,0
+4,large transfer,totals,931008986.0,0
+4,large transfer,events,81583262.0,0
+4,large transfer,off,1288198349.0,0
+4,tiny messages (worst case),totals,18535.0,0
+4,tiny messages (worst case),events,4077.0,0
+4,tiny messages (worst case),off,24615.0,0
+5,large transfer,events,109517127.0,0
+5,large transfer,off,1208266519.0,0
+5,large transfer,totals,1123743804.0,0
+5,tiny messages (worst case),events,3891.0,0
+5,tiny messages (worst case),off,28428.0,0
+5,tiny messages (worst case),totals,21235.0,0
+6,large transfer,off,1302339251.0,0
+6,large transfer,totals,1536927497.0,0
+6,large transfer,events,359838525.0,0
+6,tiny messages (worst case),off,32984.0,0
+6,tiny messages (worst case),totals,19461.0,0
+6,tiny messages (worst case),events,3539.0,0
+7,large transfer,totals,1062986101.0,0
+7,large transfer,events,273041759.0,0
+7,large transfer,off,1395929534.0,0
+7,tiny messages (worst case),totals,25350.0,0
+7,tiny messages (worst case),events,4541.0,0
+7,tiny messages (worst case),off,24038.0,0
+8,large transfer,events,233158853.0,0
+8,large transfer,off,1200443441.0,0
+8,large transfer,totals,999884880.0,0
+8,tiny messages (worst case),events,5465.0,0
+8,tiny messages (worst case),off,37044.0,0
+8,tiny messages (worst case),totals,21509.0,0
+9,large transfer,off,1123321180.0,0
+9,large transfer,totals,1240942516.0,0
+9,large transfer,events,311164208.0,0
+9,tiny messages (worst case),off,24523.0,0
+9,tiny messages (worst case),totals,23250.0,0
+9,tiny messages (worst case),events,4284.0,0
+10,large transfer,totals,1203246440.0,0
+10,large transfer,events,183655550.0,0
+10,large transfer,off,1270640431.0,0
+10,tiny messages (worst case),totals,22633.0,0
+10,tiny messages (worst case),events,5616.0,0
+10,tiny messages (worst case),off,41258.0,0
+11,large transfer,events,457159293.0,0
+11,large transfer,off,2142040444.0,0
+11,large transfer,totals,1048046094.0,0
+11,tiny messages (worst case),events,2962.0,0
+11,tiny messages (worst case),off,27142.0,0
+11,tiny messages (worst case),totals,24921.0,0
+12,large transfer,off,2023335962.0,0
+12,large transfer,totals,1196751692.0,0
+12,large transfer,events,318919751.0,0
+12,tiny messages (worst case),off,23382.0,0
+12,tiny messages (worst case),totals,22846.0,0
+12,tiny messages (worst case),events,3678.0,0
+13,large transfer,totals,1088643903.0,0
+13,large transfer,events,320014586.0,0
+13,large transfer,off,1352345598.0,0
+13,tiny messages (worst case),totals,20080.0,0
+13,tiny messages (worst case),events,5357.0,0
+13,tiny messages (worst case),off,26829.0,0
+14,large transfer,events,210116106.0,0
+14,large transfer,off,1233143171.0,0
+14,large transfer,totals,1143776709.0,0
+14,tiny messages (worst case),events,5327.0,0
+14,tiny messages (worst case),off,24284.0,0
+14,tiny messages (worst case),totals,21520.0,0

@@ -1,0 +1,57 @@
+// First experiment: raw kernel signals, seen from the server machine only.
+// args: $1 = server network namespace id, $2 = this kernel's NETFILTER_DROP code
+
+BEGIN { @retransmits = 0; @fw_drops = 0; @zero_window = 0; @accept_full = 0; printf("READY\n"); }
+
+tracepoint:tcp:tcp_retransmit_skb
+{
+  $sk = (struct sock *)args->skaddr;
+  if ($sk->__sk_common.skc_net.net->ns.inum == $1) { @retransmits++; }
+}
+
+tracepoint:skb:kfree_skb
+/args->reason == $2/
+{
+  $skb = (struct sk_buff *)args->skbaddr;
+  if ($skb->dev->nd_net.net->ns.inum == $1) { @fw_drops++; }
+}
+
+// runs for every packet received on an open connection
+kprobe:tcp_rcv_established
+{
+  $tp = (struct tcp_sock *)arg0;
+  $sk = (struct sock *)arg0;
+  if ($sk->__sk_common.skc_net.net->ns.inum == $1 && $sk->__sk_common.skc_num == 8080) {
+    $srtt = $tp->srtt_us >> 3;
+    if ($srtt > 0) { @rtt_min_us = min($srtt); @rtt_max_us = max($srtt); }
+    if ($tp->snd_wnd < 1460) { @zero_window++; }
+  }
+}
+
+// app delay: time from the app getting a request to the app sending the reply
+kprobe:tcp_recvmsg
+{
+  $sk = (struct sock *)arg0;
+  if ($sk->__sk_common.skc_net.net->ns.inum == $1 && $sk->__sk_common.skc_num == 8080) { @sk[tid] = arg0; }
+}
+kretprobe:tcp_recvmsg
+/@sk[tid]/
+{
+  if ((int32)retval > 0) { @got[@sk[tid]] = nsecs; }
+  delete(@sk[tid]);
+}
+kprobe:tcp_sendmsg
+/@got[arg0]/
+{
+  @app_delay_max_us = max((nsecs - @got[arg0]) / 1000);
+  delete(@got[arg0]);
+}
+
+// a new connection arrives while the listening queue is already full
+kprobe:tcp_conn_request
+{
+  $sk = (struct sock *)arg2;
+  if ($sk->__sk_common.skc_net.net->ns.inum == $1 && $sk->sk_ack_backlog > $sk->sk_max_ack_backlog) { @accept_full++; }
+}
+
+END { clear(@sk); clear(@got); }

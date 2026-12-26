@@ -1,3 +1,7 @@
+nxray
+bench
+*.o
+*.skel.h
+*.tmp
+vmlinux.h
 __pycache__/
-*.pyc
-.pytest_cache/

@@ -1,181 +1,162 @@
-# Network X-ray
+# Network X-Ray
 
-An eBPF tool that watches every TCP connection on a Linux host from inside the kernel and tells you **why** a connection is slow or failing, with the kernel evidence behind each answer.
+Network X-Ray (`nxray`) tells you **why a TCP connection is slow**. It watches connections from inside the Linux kernel with eBPF, names the likely cause, and shows the evidence.
 
-It hooks five TCP tracepoints and `kfree_skb` (the kernel's packet-drop tracepoint), keeps a live per-connection table of RTT, congestion window, receive window, retransmits and drops, and runs six diagnosis rules over the last 5 seconds of each connection:
-
-| Verdict | Kernel evidence |
-|---|---|
-| **Nothing listening** | `kfree_skb` reason `NO_SOCKET` on an incoming SYN (server side), or RST received in `SYN_SENT` followed by `SYN_SENT -> CLOSE` (client side) |
-| **Firewall drop** | `kfree_skb` reason `NETFILTER_DROP`, with the kernel function that dropped it |
-| **Loss in a local qdisc** | retransmits + the `tc` drop counter rising on the interface the connection routes through |
-| **Loss on the network path** | retransmits with **no** local drop of any kind |
-| **Bufferbloat** | `srtt > 2 x min_rtt` (and at least 5 ms more), with no retransmits |
-| **Receiver-limited** | the peer advertises a zero receive window (`snd_wnd == 0` in `tcp_probe`) |
-
-Each rule has a fault script that reproduces it, so the whole thing can be demonstrated on one machine.
-
-## Demo
-
-Real output from running the six fault scripts (`faults/run_all.sh`) with `sudo python3 -m netxray --plain` (first two evidence lines of each verdict; this run used the netem-free fallbacks):
-
-```
-[10:10:51] 10.77.0.1:59154 -> 10.77.1.2:9999  Connection refused: nothing listening on 10.77.1.2:9999
-      - RST received while in SYN_SENT, then SYN_SENT -> CLOSE
-      - the remote host is up (it answered) but no process listens on that port
-[10:10:51] 10.77.0.1:9998 -> 10.77.1.2:51184  Nothing listening on local port 9998
-      - 1 SYN(s) from 10.77.1.2 dropped with reason NO_SOCKET in tcp_v4_rcv
-      - the kernel found no socket for this port and answered with RST
-[10:11:06] 10.77.0.1:9997 -> 10.77.1.2:49234  Dropped by the local firewall (netfilter)
-      - 2 packet(s) dropped with reason NETFILTER_DROP in nft_do_chain
-      - a nftables/iptables rule returned DROP for this flow
-[10:11:26] 10.77.0.1:40206 -> 10.77.1.2:5201  Packet loss in the local qdisc on xr-h
-      - tc: tbf qdisc on xr-h dropped 170 packet(s) in the last 5s
-      - 46 retransmit(s) on this connection in the same window
-[10:11:58] 10.77.0.1:36908 -> 10.77.1.2:5201  Packet loss on the network path (not on this host)
-      - 86 retransmits in 5s (~0.78% of ~11038 segments)
-      - no local loss: no kfree_skb loss reasons and qdisc drop counters did not move
-[10:12:27] 10.77.0.1:36318 -> 10.77.1.2:5201  Queueing delay (bufferbloat) on the path
-      - srtt 111.4 ms vs min_rtt 0.05 ms (2421.7x) with no loss
-      - packets wait in an oversized queue at the bottleneck instead of being dropped
-[10:12:54] 10.77.0.1:43800 -> 10.77.1.2:5201  Receiver-limited: the app on the other end reads too slowly
-      - peer advertised a zero receive window in 1/3 samples
-      - its socket buffer is full: the receiving app is not calling recv() fast enough
+```text
+CONNECTION  10.0.2.2:8080 <- 10.0.1.2:53452
+DIAGNOSIS   Slow server application
+EVIDENCE    App took 121 ms on average to reply (worst 122 ms)
+            Round trip 8.7 ms average, 0 resent (0 needlessly), app reply 121.1 ms
+RULED OUT   firewall, slow reader, bufferbloat, packet loss
 ```
 
-Without `--plain` it runs a full-screen terminal UI: a connections table (process, state, sRTT, min RTT, cwnd, peer window, retransmits, drops, verdict), a drop table grouped by drop reason and kernel function, and a diagnosis panel with the evidence for each verdict.
+## The problem
 
-### Run the demo yourself
+A request takes two seconds. The app, the machine or the network could be at fault, and to the user they all look the same. Finding out usually means running `ss`, `tcpdump` and application logs side by side and working out the answer by hand.
 
-Two terminals on the same Linux machine (see setup below):
+`nxray` does that comparison itself. It can report six causes:
+
+| Diagnosis | Main evidence |
+| --- | --- |
+| Packet loss on the path | Segments resent that the other side really was missing, with no local drop to explain them |
+| Bufferbloat | Average round trip time far above its minimum |
+| Local firewall drop | Packets dropped on this machine with the kernel's netfilter drop reason |
+| Slow server application | Long gap between the app receiving a request and sending the reply |
+| Receiver too slow | The other side has no room for more data for much of the connection |
+| Accept queue full | Connection attempts arriving while the listening socket's queue is over its limit |
+
+It can also answer "healthy" or "unknown (not enough data)".
+
+## Results
+
+Measured on Ubuntu 24.04 (kernel 6.8) in a 2-core VirtualBox VM.
+
+### Accuracy
+
+Each run creates one known fault with random severity and checks what `nxray` says. The thresholds were set using 70 tuning runs, then fixed before these 210 separate runs.
+
+| Real cause | Runs | Named correctly |
+| --- | ---: | ---: |
+| Packet loss (1 to 10%) | 30 | 30 |
+| Bufferbloat (5 to 20 Mbit/s link with a deep queue) | 30 | 30 |
+| Firewall dropping 5 to 30% of packets | 30 | 30 |
+| Slow application (0.15 to 0.8 s per reply) | 30 | 30 |
+| Slow receiver | 30 | 30 |
+| Accept queue full | 30 | 30 |
+| **All faults** | **180** | **180** |
+| Healthy (2 to 40 ms delay) | 30 | 30 (0 false alarms) |
+
+A perfect score here means the faults are easy to tell apart **in this lab**. It doesn't mean `nxray` is always right on real networks. See [Limits](#limits).
+
+Raw data: [`results-test.csv`](results-test.csv), [`results-tune.csv`](results-tune.csv).
+
+### Overhead
+
+Client and server share one CPU core that is always busy, so any extra work shows up as lost speed. This is close to the worst case for a bulk transfer. 15 rounds of 3 seconds.
+
+| Mode | Large transfer | Change (median, middle half of rounds) |
+| --- | ---: | ---: |
+| `nxray` off | 10.42 Gbit/s | |
+| `nxray` on, totals kept in the kernel | 8.71 Gbit/s | -19.5% (-26.1% to -6.1%) |
+| `nxray -E`, every event sent to user space | 2.18 Gbit/s | -80.6% (-85.9% to -77.2%) |
+
+- **Keeping totals in the kernel gave 4 times the throughput** of sending every event to user space.
+- With tiny messages, the kernel counted 1.35 µs per round trip inside the probes, about 3% of the total time. That figure leaves out the cost of entering and leaving each probe, which is part of why the measured slowdown above is larger. VM noise is another part.
+- Speeds for the tiny-message test are not reported: they varied by 24% between rounds even without `nxray`.
+
+Raw data: [`results-overhead.csv`](results-overhead.csv).
+
+## Try it
+
+You need Ubuntu 24.04 on x86-64, in a VM or on a real machine.
 
 ```bash
-# terminal 1
-sudo python3 -m netxray
-
-# terminal 2: one fault at a time ...
-sudo faults/01_no_listener.sh
-sudo faults/02_netfilter_drop.sh
-sudo faults/03_qdisc_loss.sh
-sudo faults/04_path_loss.sh
-sudo faults/05_bufferbloat.sh
-sudo faults/06_receiver_limited.sh
-# ... or all of them
-sudo faults/run_all.sh
-sudo faults/lab.sh down      # remove the lab namespaces
+git clone https://github.com/Aaryaman019/network-xray
+cd network-xray
+./setup.sh              # installs clang, libbpf, bpftool and the test tools
+make
+sudo python3 demo.py    # two equally slow requests, two different causes
 ```
+
+Watch your own machine:
+
+```bash
+sudo ./nxray                # every IPv4 TCP connection, until Ctrl+C
+sudo ./nxray -t 10 -p 443   # 10 seconds, only port 443
+```
+
+Repeat the measurements:
+
+```bash
+sudo python3 check.py              # each fault once, about 2 minutes
+sudo python3 evaluate.py test 30   # the accuracy table, about 30 minutes
+sudo python3 overhead.py           # the overhead table, about 7 minutes
+```
+
+`evaluate.py` continues from `results-test.csv` if it exists. Move that file away to start from zero.
 
 ## How it works
 
-```
- kernel                                              user space (Python)
- ───────────────────────────────────────────         ──────────────────────────────────────────
- tracepoint tcp:tcp_probe          ─┐                collector.py   BCC loads + attaches, polls ring buffer
- tracepoint tcp:tcp_retransmit_skb  │                     │         decodes events (ctypes), resolves
- tracepoint sock:inet_sock_set_state├─► BPF ring  ──►     │         drop reason names + ksym(location)
- tracepoint tcp:tcp_send_reset      │   buffer            ▼
- tracepoint tcp:tcp_receive_reset   │   (256 KiB)    conntrack.py   per-connection state (4-tuple key)
- tracepoint skb:kfree_skb          ─┘                     │
-                                                          ▼
- tc -s -j qdisc show  (1 Hz) ───────────────────►    rules.py       5 s feature window -> 6 rules -> verdict
- ip -j route get <peer>  (cached)                         │
-                                                          ▼
-                                                     ui.py          rich terminal UI  /  --plain log lines
+```text
+ KERNEL                                               USER SPACE
+ tcp_rcv_established   round trip time, windows  \
+ tcp_retransmit_skb    resends                    \
+ kfree_skb             drops and their reason      >  maps with running  -->  nxray.c     reads the totals
+ tcp_recvmsg/sendmsg   app reply time             /   totals for each         diagnose.c  applies the rules
+ tcp_conn_request      accept queue length       /    connection
+ inet_sock_set_state   open and close           /
 ```
 
-- `netxray/bpf/netxray.bpf.c`: the BPF programs. Filtering by port and by network namespace happens in the kernel, so unrelated traffic costs almost nothing in user space.
-- `netxray/collector.py`: compiles and loads the BPF code with BCC, writes the config map, reads the ring buffer.
-- `netxray/conntrack.py`: folds events into per-connection state: RTT samples, min RTT, retransmit timestamps, drops by reason.
-- `netxray/rules.py`: computes features over a 5 s window and evaluates the rules in priority order (direct evidence such as a drop reason beats inference from TCP behaviour).
-- `netxray/pollers.py`: `tc` qdisc drop counters, route lookups, local addresses.
-- `faults/`: the lab topology and one script per rule.
+1. **Observe.** Small eBPF programs run when TCP opens, receives, resends or drops something.
+2. **Combine.** They update one record per connection in a kernel map, so user space isn't woken for each packet.
+3. **Diagnose.** `nxray` reads the records and compares them with a short list of rules in [`diagnose.c`](diagnose.c).
 
-### Kernel concepts used
+Two details that mattered:
 
-- **Tracepoints vs kprobes.** Tracepoints are stable hooks placed by kernel developers (`TRACE_EVENT`). Their layout is published in `/sys/kernel/tracing/events/*/format`, and BCC generates the `args` struct from that file. kprobes attach to any function, but functions get renamed or inlined between versions.
-- **`kfree_skb` drop reasons.** Since 5.17 every drop carries an `enum skb_drop_reason` (`NO_SOCKET`, `NETFILTER_DROP`, `QDISC_DROP`, `SOCKET_RCVBUFF`, ...) and the address of the dropping function. The enum is renumbered between kernels, so the names are parsed from the tracepoint's format file at startup, never hardcoded.
-- **Parsing packets in BPF.** `kfree_skb` gives only the `sk_buff` pointer. The program reads `skb->head + skb->network_header` to get the IP header, then the TCP header after `ihl * 4` bytes, using `bpf_probe_read_kernel()` because the verifier does not allow direct reads of kernel memory.
-- **BPF ring buffer.** One buffer shared by all CPUs (kernel 5.8+), so events keep their global order. The older perf buffer has one buffer per CPU.
-- **Network namespaces.** Each socket and device belongs to a `struct net` with a unique inode number. The lab uses namespaces as fake remote machines, and the BPF code drops events from other namespaces. That is what makes "loss on my host" and "loss on the path" distinguishable.
-- **TCP signals.** `srtt` (smoothed RTT), `snd_cwnd` (sender's congestion window), and `snd_wnd` (receiver's advertised window). Loss shows up as retransmits. A full queue shows up as rising RTT with no loss. A slow reader shows up as a zero window.
-- **qdiscs.** The egress queue in front of a NIC (`netem`, `tbf`, `fq_codel`, ...). Their drops are counted in `tc -s qdisc`. On 6.8 they may reach `kfree_skb` as `NOT_SPECIFIED`, so the counters are the reliable signal.
+- **Not every resend means loss.** In an early version, a slow app was reported as packet loss. TCP had resent segments that the other side already had, most likely because the VM paused for a moment. `nxray` now subtracts resends that the receiver reported as duplicates (DSACK), using the kernel's `dsack_dups` counter.
+- **Drop reason codes differ between kernel versions.** `nxray` uses CO-RE to look up the netfilter code when it loads, instead of fixing a number at compile time.
 
-### Fault lab
+### The lab
 
-```
-[this host] xr-h 10.77.0.1 ── 10.77.0.2 xr-r0 [xr-router] xr-r1 10.77.1.1 ── 10.77.1.2 xr-p [xr-peer]
+Three network namespaces on one machine act as client, router and server:
+
+```text
+client (10.0.1.2)  --  router  --  server (10.0.2.2)
+                       netem        nxray watches here
 ```
 
-| Script | Fault injected |
-|---|---|
-| `01_no_listener.sh` | connects to closed ports in both directions |
-| `02_netfilter_drop.sh` | `nft ... tcp dport 9997 counter drop` on this host's input hook |
-| `03_qdisc_loss.sh` | `netem loss 5%` on this host's `xr-h` (falls back to a tail-dropping `tbf` if netem is missing) |
-| `04_path_loss.sh` | `netem loss 3%` inside the router namespace (fallback: `nft numgen random` drop in the router) |
-| `05_bufferbloat.sh` | 20 Mbit/s `tbf` with a 400 ms queue in the router, plus 10 ms `netem` delay |
-| `06_receiver_limited.sh` | peer app reads 20 KB/s from a 16 KB socket buffer |
-
-## Setup: Ubuntu 24.04 VM
-
-eBPF needs a real Linux kernel. WSL and Docker Desktop are not suitable (no matching kernel headers). Use a VM.
-
-**1. Create the VM.** With [Multipass](https://multipass.run) (Windows, macOS, Linux):
-
-```bash
-multipass launch 24.04 --name xray --cpus 2 --memory 4G --disk 15G
-multipass shell xray
-```
-
-Any Ubuntu 24.04 VM (VirtualBox, VMware, a cloud instance) also works.
-
-**2. Install dependencies inside the VM:**
-
-```bash
-sudo apt update
-sudo apt install -y bpfcc-tools python3-bpfcc python3-rich python3-pytest \
-    linux-headers-$(uname -r) linux-modules-extra-$(uname -r) iproute2 nftables git
-```
-
-`linux-modules-extra` provides `sch_netem`. If it does not exist for your kernel flavour, skip it: the fault scripts fall back to `tbf`/`nft`.
-
-**3. Get the code and check the machine:**
-
-```bash
-git clone https://github.com/Aaryaman019/network-xray.git
-cd network-xray
-sudo scripts/preflight.sh
-```
-
-**4. Run:**
-
-```bash
-sudo python3 -m netxray              # full-screen UI, all ports
-sudo python3 -m netxray --port 5201  # one port
-sudo python3 -m netxray --plain      # log lines, easy to copy
-```
-
-**5. Unit tests** (no root, no BPF):
-
-```bash
-python3 -m pytest -q
-```
-
-### Troubleshooting
-
-- **Compile error mentioning a struct field or `enum sk_rst_reason`.** The kernel headers do not match the running kernel. Install `linux-headers-$(uname -r)`. If they still differ (custom kernels), read the real offsets from BTF:
-  ```bash
-  sudo apt install dwarves
-  export NETXRAY_CFLAGS="$(scripts/btf_offsets.sh) -DNEED_SK_RST_REASON_ENUM"
-  sudo -E python3 -m netxray
-  ```
-- **`ModuleNotFoundError: bcc`.** Use the system `python3` (`/usr/bin/python3`). `python3-bpfcc` is not on PyPI and does not install into a venv.
-- **Drop reasons show as numbers.** tracefs is not mounted: `sudo mount -t tracefs nodev /sys/kernel/tracing`.
-- To see every raw event: `sudo python3 -m netxray --plain --debug-events`.
+All namespaces share one kernel, so probes could also see drops inside the simulated router, which a real user never could. `nxray` only accepts events from the server's namespace, so it has to infer loss on the path from TCP's behaviour.
 
 ## Limits
 
-Tested end to end (all six fault scripts) on kernel 6.18 with BCC 0.29.1 on Ubuntu 24.04 userspace. The primary target is the stock Ubuntu 24.04 kernel (6.8). IPv4 TCP only. Thresholds in `netxray/rules.py` are starting points. Path loss vs. qdisc loss depends on knowing which interface a connection uses (`ip route get`), so policy routing can confuse it.
+- **Lab results only.** The faults are artificial, one at a time, over virtual links. Two faults at once are reported ("also seen") but not scored.
+- **The sample is finite.** With 180 of 180 correct, the true rate for faults like these could still be as low as about 98%. With 30 healthy runs, a small false alarm rate could go unnoticed.
+- **IPv4 and TCP only**, on one machine. It was tested only on kernel 6.8, x86-64.
+- **Slow applications are detected on the server side.** On connections this machine opened, `nxray` can't tell a slow remote app from other delays.
+- **For connections that were already open** when `nxray` starts, it guesses that the side with the lower port is the server.
+- **An app that is meant to wait**, such as one using long polling, will look slow.
+- **Overhead is relative.** Virtual links aren't real network cards, so these numbers say nothing about line rate.
+
+## Related tools
+
+[retis](https://github.com/retis-org/retis) and [pwru](https://github.com/cilium/pwru) trace packets through the kernel in far more detail and leave the interpretation to you. `nxray` collects much less, but gives an answer and measures how often that answer is right.
+
+## Earlier version
+
+The first version was written in Python with BCC and is kept under the tag [`v1`](https://github.com/Aaryaman019/network-xray/tree/v1). It has a live terminal screen and two diagnoses this version doesn't: nothing listening on the port, and loss in a local queue. Its accuracy was not measured.
+
+## Files
+
+| File | What it does |
+| --- | --- |
+| `nxray.bpf.c` | The eBPF programs that run in the kernel |
+| `nxray.c`, `nxray.h` | Loads them, reads the totals, prints the report |
+| `diagnose.c`, `diagnose.h` | The rules and their thresholds |
+| `lab.sh`, `faults.py`, `workload.py` | The simulated network, its faults and its traffic |
+| `demo.py`, `check.py` | The demo and a quick test of each fault |
+| `evaluate.py`, `overhead.py`, `bench.c` | The accuracy and overhead measurements |
+| `experiments/` | The first `bpftrace` version of each signal |
 
 ## License
 
-MIT for the Python code. The BPF program is GPL-2.0, which the kernel requires for the BPF helpers it uses.
+GPL-2.0. See [`LICENSE`](LICENSE).
