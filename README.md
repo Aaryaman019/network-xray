@@ -2,6 +2,12 @@
 
 Network X-Ray (`nxray`) tells you **why a TCP connection is slow**. It watches connections from inside the Linux kernel with eBPF, names the likely cause, and shows the evidence.
 
+![Demo: a healthy connection, then two slow ones. nxray blames packet loss for the first and a slow server application for the second](demo.gif)
+
+*Two requests that feel equally slow, with two different causes. Recorded from `demo.py`, with the waiting time cut.*
+
+A report looks like this:
+
 ```text
 CONNECTION  10.0.2.2:8080 <- 10.0.1.2:53452
 DIAGNOSIS   Slow server application
